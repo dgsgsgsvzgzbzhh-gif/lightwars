@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<title>Light Wars AR</title>
+<meta name="claude:search" content="Light Wars AR is a laser-tag style camera game that runs in a phone browser. Point the live camera at a friend, line them up in the crosshair and fire a laser beam to score hits. Neon cyan and magenta heads-up display over the camera feed, similar to laser tag or an AR shooter.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#07060f;--cy:#19f0ff;--mg:#ff2bd6;--tx:#eafcff;box-sizing:border-box}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,sans-serif;overflow:hidden}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+canvas#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#hud{position:fixed;inset:0;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+.top{display:flex;justify-content:space-between;padding:14px 18px;font-weight:700;font-size:20px;text-shadow:0 0 8px var(--cy)}
+.top span b{color:var(--cy)}
+#cross{position:absolute;left:50%;top:46%;width:96px;height:96px;margin:-48px 0 0 -48px;border:2px solid var(--cy);border-radius:50%;box-shadow:0 0 14px var(--cy),inset 0 0 14px var(--cy);transition:border-color .1s}
+#cross:before,#cross:after{content:"";position:absolute;background:var(--cy)}
+#cross:before{left:50%;top:-14px;width:2px;height:124px;margin-left:-1px}
+#cross:after{top:50%;left:-14px;height:2px;width:124px;margin-top:-1px}
+#cross.hit{border-color:var(--mg);box-shadow:0 0 24px var(--mg),inset 0 0 24px var(--mg)}
+#msg{position:absolute;left:0;right:0;top:calc(46% + 80px);text-align:center;font-size:28px;font-weight:800;color:var(--mg);text-shadow:0 0 12px var(--mg);opacity:0;transition:opacity .25s}
+#msg.on{opacity:1}
+.bar{position:absolute;left:0;right:0;bottom:22px;display:flex;align-items:center;justify-content:space-around;padding:0 16px}
+button{font:inherit;color:var(--tx);border:2px solid var(--cy);background:rgba(7,6,15,.6);border-radius:14px;padding:14px 16px;font-weight:700;font-size:16px}
+#fire{width:104px;height:104px;border-radius:50%;border-color:var(--mg);background:rgba(255,43,214,.25);font-size:20px;box-shadow:0 0 22px var(--mg)}
+#fire:active{background:var(--mg)}
+#start{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:28px;text-align:center;background:radial-gradient(circle at 50% 30%,#1a0b3a,var(--bg))}
+#start h1{margin:0;font-size:44px;line-height:1;letter-spacing:1px;text-shadow:0 0 18px var(--cy)}
+#start p{max-width:30ch;margin:0;opacity:.85;line-height:1.5}
+#go{font-size:20px;padding:16px 34px;border-color:var(--mg);box-shadow:0 0 20px var(--mg)}
+#err{color:#ff8a8a}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted autoplay></video>
+<canvas id="fx"></canvas>
+<div id="hud">
+  <div class="top"><span>Score <b id="sc">0</b></span><span>Hit <b id="ht">0</b>/<b id="sh">0</b></span></div>
+  <div id="cross"></div>
+  <div id="msg">HIT!</div>
+  <div class="bar">
+    <button id="scan">1. Scan</button>
+    <button id="fire">FIRE</button>
+    <button id="rst">Reset</button>
+  </div>
+</div>
+<div id="start">
+  <h1>LIGHT<br>WARS AR</h1>
+  <p>Camera dost ki taraf karo. Pehle khali jagah par <b>Scan</b> dabao, phir dost ko crosshair mein lao aur <b>FIRE</b> dabao.</p>
+  <button id="go">Camera chalu karo</button>
+  <p id="err"></p>
+</div>
+<script>
+var v=document.getElementById('v'),fx=document.getElementById('fx'),c=fx.getContext('2d');
+var cross=document.getElementById('cross'),msg=document.getElementById('msg');
+var score=0,hits=0,shots=0,bg=null,beam=0,AC=null;
+var probe=document.createElement('canvas'),pc=probe.getContext('2d',{willReadFrequently:true});
+var W=24,H=24;probe.width=W;probe.height=H;
+
+function resize(){fx.width=innerWidth*devicePixelRatio;fx.height=innerHeight*devicePixelRatio}
+addEventListener('resize',resize);resize();
+
+function sample(){
+  var vw=v.videoWidth,vh=v.videoHeight;if(!vw)return null;
+  var cr=cross.getBoundingClientRect();
+  // map crosshair screen box to video pixels (object-fit: cover)
+  var s=Math.max(innerWidth/vw,innerHeight/vh);
+  var ox=(vw*s-innerWidth)/2,oy=(vh*s-innerHeight)/2;
+  var sx=(cr.left+ox)/s,sy=(cr.top+oy)/s,sw=cr.width/s,sh=cr.height/s;
+  pc.drawImage(v,sx,sy,sw,sh,0,0,W,H);
+  return pc.getImageData(0,0,W,H).data;
+}
+function diff(a,b){var t=0,n=a.length/4;for(var i=0;i<a.length;i+=4){t+=Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])}return t/n/3}
+
+function sound(f1,f2,dur){
+  try{AC=AC||new (window.AudioContext||window.webkitAudioContext)();
+  var o=AC.createOscillator(),g=AC.createGain();o.type='sawtooth';
+  o.frequency.setValueAtTime(f1,AC.currentTime);o.frequency.exponentialRampToValueAtTime(f2,AC.currentTime+dur);
+  g.gain.setValueAtTime(.25,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+dur);
+  o.connect(g);g.connect(AC.destination);o.start();o.stop(AC.currentTime+dur)}catch(e){}
+}
+function draw(){
+  c.clearRect(0,0,fx.width,fx.height);
+  if(beam>0){
+    var x=fx.width/2,y=fx.height*.46,d=devicePixelRatio;
+    c.lineCap='round';
+    c.strokeStyle='rgba(255,43,214,'+beam+')';c.lineWidth=14*d*beam;c.shadowColor='#ff2bd6';c.shadowBlur=30*d;
+    c.beginPath();c.moveTo(x,fx.height);c.lineTo(x,y);c.stroke();
+    c.strokeStyle='rgba(255,255,255,'+beam+')';c.lineWidth=4*d;c.stroke();
+    beam-=.08;
+  }
+  requestAnimationFrame(draw);
+}
+function ui(){document.getElementById('sc').textContent=score;document.getElementById('ht').textContent=hits;document.getElementById('sh').textContent=shots}
+
+document.getElementById('go').onclick=function(){
+  var e=document.getElementById('err');
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){e.textContent='Is browser mein camera nahi chal raha. Chrome mein kholo.';return}
+  navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false}).then(function(s){
+    v.srcObject=s;v.play();document.getElementById('start').style.display='none';draw();
+  }).catch(function(){e.textContent='Camera permission do (Allow dabao), phir dobara try karo.'});
+};
+document.getElementById('scan').onclick=function(){
+  var d=sample();if(!d)return;bg=new Uint8ClampedArray(d);
+  this.textContent='Scan ho gaya';sound(600,900,.15);
+};
+document.getElementById('fire').onclick=function(){
+  shots++;beam=1;sound(1200,120,.25);if(navigator.vibrate)navigator.vibrate(40);
+  var d=sample(),hit=false;
+  if(bg&&d&&diff(d,bg)>28)hit=true;
+  if(hit){
+    hits++;score+=100;cross.classList.add('hit');msg.classList.add('on');sound(300,80,.4);
+    if(navigator.vibrate)navigator.vibrate([60,40,120]);
+    setTimeout(function(){cross.classList.remove('hit');msg.classList.remove('on')},500);
+  }
+  ui();
+};
+document.getElementById('rst').onclick=function(){score=hits=shots=0;bg=null;document.getElementById('scan').textContent='1. Scan';ui()};
+</script>
+</body>
+</html>
